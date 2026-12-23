@@ -81,10 +81,12 @@ def _perf_time(exe: Path, threads: int, runs: int) -> tuple[float, str]:
         raise RuntimeError(f"perf stat failed: {result.stderr.strip()}")
 
     report = result.stderr + "\n" + result.stdout
-    matches = re.findall(r"([\d.,]+)\s+seconds time elapsed", report)
-    if not matches:
-        raise RuntimeError("perf stat did not report elapsed time")
-    return float(matches[-1].replace(",", "")), report.strip()
+    for line in reversed(report.splitlines()):
+        if "seconds time elapsed" in line:
+            match = re.search(r"([\d.,]+)", line)
+            if match:
+                return float(match.group(1).replace(",", "")), report.strip()
+    raise RuntimeError("perf stat did not report elapsed time")
 
 
 def check_output(
