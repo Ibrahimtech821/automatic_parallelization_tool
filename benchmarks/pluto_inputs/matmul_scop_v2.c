@@ -1,0 +1,42 @@
+/* matmul.c : matrix multiplication. Hot spot: matmul() */
+#include <stdio.h>
+#define N 700
+
+static double a[N][N], b[N][N], c[N][N];
+
+void init_matrices(void) {
+    int i, j;
+    for (i = 0; i < N; i++)
+        for (j = 0; j < N; j++) {
+            a[i][j] = (i + j) % 10 + 1;
+            b[i][j] = (i + 2 * j) % 7 + 1;
+        }
+}
+
+void matmul(void) {
+    int i, j, k;
+#pragma scop
+    for (i = 0; i < N; i++)
+        for (j = 0; j < N; j++) {
+            c[i][j] = 0.0;
+            for (k = 0; k < N; k++)
+                c[i][j] += a[i][k] * b[k][j];
+        }
+#pragma endscop
+}
+
+double checksum(void) {
+    int i, j;
+    double total = 0.0;
+    for (i = 0; i < N; i++)
+        for (j = 0; j < N; j++)
+            total += c[i][j];
+    return total;
+}
+
+int main(void) {
+    init_matrices();
+    matmul();
+    printf("checksum = %.6f\n", checksum());
+    return 0;
+}

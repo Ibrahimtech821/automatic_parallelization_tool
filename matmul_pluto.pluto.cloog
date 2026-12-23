@@ -1,0 +1,73 @@
+# CLooG script generated automatically by PLUTO 0.13.1-44-g3cd5ce8
+# language: C
+c
+
+0 3
+
+1
+N 
+
+# Number of statements
+3
+
+# S1 (sum = 0.0;)
+6 5
+1 1 0 0 0 
+1 -1 0 1 -1 
+1 0 0 1 -1 
+1 0 1 0 0 
+1 0 -1 1 -1 
+0 0 0 0 0 
+0 0 0
+
+# S2 (sum += a[i][k] * b[k][j];)
+7 6
+1 1 0 0 0 0 
+1 -1 0 0 1 -1 
+1 0 0 0 1 -1 
+1 0 1 0 0 0 
+1 0 -1 0 1 -1 
+1 0 0 1 0 0 
+1 0 0 -1 1 -1 
+0 0 0
+
+# S3 (c[i][j] = sum;)
+6 5
+1 1 0 0 0 
+1 -1 0 1 -1 
+1 0 0 1 -1 
+1 0 1 0 0 
+1 0 -1 1 -1 
+0 0 0 0 0 
+0 0 0
+
+# we want cloog to set the iterator names
+0
+
+# Number of scattering functions
+3
+
+# T(S1)
+4 9
+0 1 0 0 0 -1 0 0 0 
+0 0 1 0 0 0 -1 0 0 
+0 0 0 1 0 0 0 0 0 
+0 0 0 0 1 0 0 0 0 
+
+# T(S2)
+4 10
+0 1 0 0 0 -1 0 0 0 0 
+0 0 1 0 0 0 -1 0 0 0 
+0 0 0 1 0 0 0 0 0 -1 
+0 0 0 0 1 0 0 -1 0 0 
+
+# T(S3)
+4 9
+0 1 0 0 0 -1 0 0 0 
+0 0 1 0 0 0 -1 0 0 
+0 0 0 1 0 0 0 0 -2 
+0 0 0 0 1 0 0 0 0 
+
+# we will set the scattering dimension names
+4
+t1 t2 t3 t4 

@@ -1,0 +1,5 @@
+program,threads,t_seq_s,t_ours_s,speedup_ours,efficiency_ours,t_pluto_s,speedup_pluto,efficiency_pluto,output_match_ours,output_match_pluto,tool
+matmul_v2.c,1,0.302920,0.292640,1.0351,1.0351,0.183300,1.6526,1.6526,True,True,perf
+matmul_v2.c,2,0.302920,0.133180,2.2745,1.1373,0.088090,3.4388,1.7194,True,True,perf
+matmul_v2.c,4,0.302920,0.074800,4.0497,1.0124,0.051570,5.8740,1.4685,True,True,perf
+matmul_v2.c,8,0.302920,0.065220,4.6446,0.5806,0.041940,7.2227,0.9028,True,True,perf

@@ -16,6 +16,7 @@ from core.profiler import compare
 THREADS = 4
 RUNS = 5
 PROGRAMS_DIR = Path("benchmarks/programs")
+OUTPUT_DIR = Path("output")
 
 
 def parallelize(code: str, filename: str = "input.c") -> tuple[str, str, list[dict]]:
@@ -47,16 +48,54 @@ def parallelize(code: str, filename: str = "input.c") -> tuple[str, str, list[di
     return new_code, report, loops
 
 
-def process_file(filename: Path) -> None:
+def parallel_output_path(seq_path: Path, output_dir: Path = OUTPUT_DIR) -> Path:
+    """Map program1_seq.c -> output/program1_parallel.c, test.c -> output/test_parallel.c."""
+    stem = seq_path.stem[:-4] if seq_path.stem.endswith("_seq") else seq_path.stem
+    return output_dir / f"{stem}_parallel.c"
+
+
+def _select_files(files: list[Path]) -> list[Path]:
+    print("\nAvailable sequential programs:")
+    for idx, f in enumerate(files, start=1):
+        print(f"  {idx}) {f.name}")
+    print("  0) All files")
+
+    by_name = {f.name: f for f in files}
+    while True:
+        choice = input("\nSelect file number (or 0 for all): ").strip()
+        if choice == "0" or choice.lower() == "all":
+            return files
+        if choice.isdigit():
+            num = int(choice)
+            if 1 <= num <= len(files):
+                return [files[num - 1]]
+        if choice in by_name:
+            return [by_name[choice]]
+        print(f"Invalid choice {choice!r}. Enter 0-{len(files)} or a filename.")
+
+
+def _ask_threads(default: int = THREADS) -> int:
+    while True:
+        raw = input(f"How many threads for perf? [default: {default}]: ").strip()
+        if not raw:
+            return default
+        if raw.isdigit() and int(raw) >= 1:
+            return int(raw)
+        print("Please enter a positive integer (e.g. 1, 2, 4, 8).")
+
+
+def process_file(filename: Path, threads: int = THREADS) -> None:
     print(f"\n{'=' * 60}")
-    print(f"Processing: {filename.name}")
+    print(f"Processing: {filename.name} (threads={threads})")
     print(f"{'=' * 60}")
 
     code = filename.read_text()
     new_code, report, loops = parallelize(code, filename=filename.name)
 
-    parallel_filename = filename.with_name(f"{filename.stem}_parallel.c")
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    parallel_filename = parallel_output_path(filename, OUTPUT_DIR)
     parallel_filename.write_text(new_code)
+    print(f"Saved parallel code: {parallel_filename}")
 
     print("\n--- Decisions ---")
     print(report)
@@ -72,7 +111,7 @@ def process_file(filename: Path) -> None:
             f"{row['check']:<9}{row['details']}"
         )
 
-    result = compare(code, new_code, threads=THREADS, runs=RUNS)
+    result = compare(code, new_code, threads=threads, runs=RUNS)
     print("\n--- Results ---")
     for note in result["notes"]:
         print(f"Note: {note}")
@@ -80,9 +119,10 @@ def process_file(filename: Path) -> None:
         print(f"Timing failed: {result['error']}")
         return
 
-    par = result["parallel"].get(THREADS, {})
+    par = result["parallel"].get(threads, {})
     seq = result["sequential"] or {}
     print(f"Profiler tool:     {result['tool']}")
+    print(f"Threads:           {threads}")
     print(f"Outputs match:     {result['output_match']}")
     print(f"Sequential time:   {seq.get('time', 0.0):.4f} s")
     print(f"Parallel time:     {par.get('time', 0.0):.4f} s")
@@ -96,10 +136,16 @@ if __name__ == "__main__":
         if not file.stem.endswith("_parallel")
     )
 
-    for file in files:
-        try:
-            process_file(file)
-        except Exception as e:
-            print(f"Failed to process {file.name}: {e}")
+    if not files:
+        print(f"No sequential .c files found in {PROGRAMS_DIR}")
+    else:
+        selected_files = _select_files(files)
+        selected_threads = _ask_threads(default=THREADS)
 
-    print("\nAll programs processed.")
+        for file in selected_files:
+            try:
+                process_file(file, threads=selected_threads)
+            except Exception as e:
+                print(f"Failed to process {file.name}: {e}")
+
+        print("\nDone.")

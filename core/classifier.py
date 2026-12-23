@@ -13,6 +13,7 @@ from .loop_finder import walk
 PURE_MATH = {"sqrt", "sin", "cos", "tan", "exp", "log", "fabs", "pow"}
 REDUCTIONS = {"+", "-", "*", "min", "max", "&", "|", "^", "&&", "||"}
 ATOMIC_OPS = {"+", "-", "*", "&", "|", "^"}
+ARRAY_REDUCTION_MAX_LEN = 1024
 INTEGER_TYPES = {"char", "short", "int", "long", "signed", "unsigned", "_Bool"}
 FLOAT_TYPES = {"float", "double", "long"}
 
@@ -162,6 +163,38 @@ def _independent_array(events, index, dims):
     )
 
 
+def _array_dim_const(decl) -> int | None:
+    """Return the integer length of a fixed-size 1D array declaration, else None."""
+    if decl is None or not isinstance(decl.type, c_ast.ArrayDecl):
+        return None
+    dim = decl.type.dim
+    if not isinstance(dim, c_ast.Constant):
+        return None
+    raw = re.sub(r"[uUlL]+$", "", dim.value)
+    try:
+        val = int(raw, 0)
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+
+def _array_reduction_op(events, integer, dims) -> str | None:
+    """Return the single associative operator if a 1D array is updated solely as a reduction."""
+    if dims != 1 or not events or any(len(e["subscripts"]) != 1 for e in events):
+        return None
+    if not all(e["mode"] == "update" and e["standalone"] for e in events):
+        return None
+    operators = {e["op"] for e in events}
+    if len(operators) != 1:
+        return None
+    op = next(iter(operators))
+    if op not in ATOMIC_OPS:
+        return None
+    if not integer and op in {"&", "|", "^"}:
+        return None
+    return op
+
+
 def _atomic_lines(events, loop, integer, dims):
     if not events or any(len(e["subscripts"]) != dims for e in events):
         return None
@@ -169,11 +202,12 @@ def _atomic_lines(events, loop, integer, dims):
         stmt for n in walk(loop["body"]) if isinstance(n, c_ast.Compound)
         for stmt in n.block_items or []
     }
+    allowed_statements = compound_members | ({loop["body"]} if loop["body"] is not None else set())
     lines = set()
     for e in events:
         if (e["mode"] != "update" or e["op"] not in ATOMIC_OPS or
                 e["update_kind"] not in {"compound", "increment"} or
-                not e["standalone"] or e["statement"] not in compound_members):
+                not e["standalone"] or e["statement"] not in allowed_statements):
             return None
         if not integer and e["op"] in {"&", "|", "^"}:
             return None
@@ -192,7 +226,7 @@ def classify_loop(loop: dict) -> dict:
     if "accesses" not in loop:
         loop = collect_accesses(loop)
     reasons = list(loop["unsupported"])
-    classes, ops, atomic_lines, explanations = {}, {}, [], {}
+    classes, ops, reduction_targets, atomic_lines, explanations = {}, {}, {}, [], {}
     symbols = dict(loop["symbols"])
     local_names = set()
     for decl in loop["local_declarations"]:
@@ -251,30 +285,46 @@ def classify_loop(loop: dict) -> dict:
         if not writes:
             mark(name, "readonly", "never written in the loop")
             continue
-        if _shared_storage(decl, loop) or "register" in (decl.storage or []):
-            mark(name, "blocking", "write to global/static/extern/register storage")
-            continue
         if kind == "array":
             if index and _independent_array(events, index, dims):
                 mark(name, "independent", "all conflicting accesses are separated by the induction index")
+                continue
+            if dims == 1:
+                arr_op = _array_reduction_op(events, integer, dims)
+                arr_len = _array_dim_const(decl)
+                if arr_op is not None and arr_len is not None and 1 <= arr_len <= ARRAY_REDUCTION_MAX_LEN:
+                    target = f"{name}[:{arr_len}]"
+                    mark(name, "reduction", f"array reduction on {target} via operator {arr_op}")
+                    ops[name] = arr_op
+                    reduction_targets[name] = target
+                    continue
+            lines = _atomic_lines(events, loop, integer, dims)
+            if lines:
+                mark(name, "atomic", "every access is a standalone atomic update")
+                atomic_lines.extend(lines)
+            elif _shared_storage(decl, loop) or "register" in (decl.storage or []):
+                mark(name, "blocking", "write to global/static/extern/register storage")
             else:
-                lines = _atomic_lines(events, loop, integer, dims)
-                if lines:
-                    mark(name, "atomic", "every access is a standalone atomic update")
-                    atomic_lines.extend(lines)
-                else:
-                    mark(name, "blocking", "cannot prove array accesses are independent across iterations")
+                mark(name, "blocking", "cannot prove array accesses are independent across iterations")
+            continue
+        if _shared_storage(decl, loop) or "register" in (decl.storage or []):
+            mark(name, "blocking", "write to global/static/extern/register storage")
             continue
 
-        # Scalar privatization: a definite, unconditional overwrite before
-        # the first use; no value from the original loop is needed afterward.
+        # Scalar privatization: a definite overwrite before the first use.
+        # If read after the loop, require unconditional write and emit lastprivate.
+        # If unused after the loop, also allow C89-style nested-loop privates (j, k, sum).
         first = events[0]
-        if first["mode"] == "write" and not first["conditional"] and first["standalone"]:
-            if name not in loop["after_names"]:
-                mark(name, "private", "written before use in each iteration and not used after the loop")
-            else:
-                mark(name, "blocking", "value used after loop; lastprivate is not supported by decision.py")
-            continue
+        if first["mode"] == "write" and first["standalone"]:
+            if not first["conditional"]:
+                if name not in loop["after_names"]:
+                    mark(name, "private", "written before use in each iteration and not used after the loop")
+                else:
+                    mark(name, "lastprivate", "written before use in each iteration and read after the loop")
+                continue
+            if name not in loop["after_names"] and all(e["conditional"] for e in events):
+                mark(name, "private", "written before use inside nested control flow and not used after the loop")
+                continue
         # All uses must be recognized updates of one operator, with no other
         # reads of the accumulator (e.g. a[i] = sum would not be equivalent).
         operators = {e["op"] for e in events}
@@ -296,6 +346,17 @@ def classify_loop(loop: dict) -> dict:
             else:
                 mark(name, "reduction", f"accumulates only via operator {op}")
                 ops[name] = op
+        elif (
+            name not in loop["after_names"]
+            and decl is not None
+            and decl.init is not None
+            and first["mode"] == "read"
+        ):
+            mark(
+                name,
+                "firstprivate",
+                "initialized before loop, read before write, and modified privately per iteration",
+            )
         else:
             mark(name, "blocking", "possible scalar loop-carried dependence or non-definite initialization")
 
@@ -309,14 +370,62 @@ def classify_loop(loop: dict) -> dict:
 
     return {
         **loop, "classes": classes, "reduction_ops": ops,
+        "reduction_targets": reduction_targets,
         "atomic_lines": sorted(set(atomic_lines)), "atomic_kind": "atomic",
         "blocking_reasons": list(dict.fromkeys(reasons)),
         "explanations": explanations, "schedule_hint": schedule_hint,
     }
 
 
+def _perfect_inner_for(outer_body):
+    if isinstance(outer_body, c_ast.For):
+        return outer_body
+    if isinstance(outer_body, c_ast.Compound):
+        items = outer_body.block_items or []
+        if len(items) == 1 and isinstance(items[0], c_ast.For):
+            return items[0]
+    return None
+
+
 def classify_all(loops: list[dict]) -> list[dict]:
-    return [classify_loop(loop) for loop in loops]
+    classified = [classify_loop(loop) for loop in loops]
+    by_node = {loop["node"]: loop for loop in classified if loop.get("node") is not None}
+
+    for outer in classified:
+        outer.setdefault("collapse", None)
+        outer.setdefault("collapsed_loop_vars", [])
+        outer.setdefault("collapsed_loop_ids", [])
+
+        if outer.get("blocking_reasons"):
+            continue
+        if any(cls in {"blocking", "atomic"} for cls in outer.get("classes", {}).values()):
+            continue
+
+        inner_node = _perfect_inner_for(outer.get("body"))
+        inner = by_node.get(inner_node) if inner_node is not None else None
+        if inner is None or inner.get("parent_id") != outer.get("id"):
+            continue
+        if inner.get("blocking_reasons"):
+            continue
+        if any(cls in {"blocking", "atomic"} for cls in inner.get("classes", {}).values()):
+            continue
+
+        outer_var = outer.get("loop_var")
+        inner_var = inner.get("loop_var")
+        if not outer_var or not inner_var or outer_var == inner_var:
+            continue
+
+        inner_header_ids = (
+            _ids(inner.get("init")) | _ids(inner.get("condition")) | _ids(inner.get("increment"))
+        )
+        if outer_var in inner_header_ids:
+            continue
+
+        outer["collapse"] = 2
+        outer["collapsed_loop_vars"] = [inner_var]
+        outer["collapsed_loop_ids"] = [inner["id"]]
+
+    return classified
 
 
 classify_loops = classify_all

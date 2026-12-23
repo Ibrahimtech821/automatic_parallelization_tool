@@ -118,7 +118,7 @@ class AccessCollector:
                 self.statement(node.iftrue, 1)
                 self.statement(node.iffalse, 1)
         elif isinstance(node, c_ast.For):
-            self.statement(node.init, 1)
+            self.statement(node.init, 0)
             self.expression(node.cond)
             self.statement(node.stmt, 1)
             self.statement(node.next, 1)

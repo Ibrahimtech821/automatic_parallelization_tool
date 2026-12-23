@@ -540,6 +540,120 @@ class TestDecisionAndGenerator(unittest.TestCase):
         self.assertTrue(out2.startswith("#include <stdio.h>\n#include <math.h>\n#include <omp.h>\n"))
         self.assertIn("    #pragma omp parallel for\n    for (int i = 0; i < 4; i++) a[i] = i;", out2)
 
+    def test_firstprivate_lastprivate_and_collapse2(self) -> None:
+        # firstprivate
+        fp_code = (
+            "#include <stdio.h>\n"
+            "#define N 100\n"
+            "int main(void) {\n"
+            "    int a[N], b[N];\n"
+            "    int offset = 10;\n"
+            "    for (int i = 0; i < N; i++) a[i] = i;\n"
+            "    for (int i = 0; i < N; i++) {\n"
+            "        int local = offset;\n"
+            "        offset = local + 5;\n"
+            "        b[i] = a[i] + offset;\n"
+            "        offset = local;\n"
+            "    }\n"
+            "    int s = 0;\n"
+            "    for (int i = 0; i < N; i++) s += b[i];\n"
+            '    printf("%d\\n", s);\n'
+            "    return 0;\n"
+            "}\n"
+        )
+        fp_loop = {
+            "id": 1,
+            "line": find_line(fp_code, "int local = offset;") - 1,
+            "loop_var": "i",
+            "parent_id": None,
+            "classes": {"a": "readonly", "b": "independent", "offset": "firstprivate"},
+            "reduction_ops": {},
+            "atomic_lines": [],
+            "blocking_reasons": [],
+        }
+        fp_dec = decide_all([fp_loop])
+        self.assertEqual(fp_dec[0]["pragma"], "#pragma omp parallel for firstprivate(offset)")
+        compile_and_compare(fp_code, generate(fp_code, fp_dec))
+
+        # lastprivate
+        lp_code = (
+            "#include <stdio.h>\n"
+            "#define N 100\n"
+            "int main(void) {\n"
+            "    int a[N];\n"
+            "    int last_val = 0;\n"
+            "    for (int i = 0; i < N; i++) a[i] = i * 3 + 1;\n"
+            "    for (int i = 0; i < N; i++) {\n"
+            "        last_val = a[i];\n"
+            "    }\n"
+            '    printf("%d\\n", last_val);\n'
+            "    return 0;\n"
+            "}\n"
+        )
+        lp_loop = {
+            "id": 1,
+            "line": find_line(lp_code, "last_val = a[i];") - 1,
+            "loop_var": "i",
+            "parent_id": None,
+            "classes": {"a": "readonly", "last_val": "lastprivate"},
+            "reduction_ops": {},
+            "atomic_lines": [],
+            "blocking_reasons": [],
+        }
+        lp_dec = decide_all([lp_loop])
+        self.assertEqual(lp_dec[0]["pragma"], "#pragma omp parallel for lastprivate(last_val)")
+        compile_and_compare(lp_code, generate(lp_code, lp_dec))
+
+        # collapse(2)
+        c2_code = (
+            "#include <stdio.h>\n"
+            "#define R 16\n"
+            "#define C 16\n"
+            "int main(void) {\n"
+            "    int a[R][C], b[R][C], c[R][C];\n"
+            "    for (int i = 0; i < R; i++) for (int j = 0; j < C; j++) { a[i][j] = i; b[i][j] = j; }\n"
+            "    for (int i = 0; i < R; i++) {\n"
+            "        for (int j = 0; j < C; j++) {\n"
+            "            c[i][j] = a[i][j] + b[i][j];\n"
+            "        }\n"
+            "    }\n"
+            "    int s = 0;\n"
+            "    for (int i = 0; i < R; i++) s += c[i][i];\n"
+            '    printf("%d\\n", s);\n'
+            "    return 0;\n"
+            "}\n"
+        )
+        c2_outer = find_line(c2_code, "for (int i = 0; i < R; i++) {")
+        c2_inner = find_line(c2_code, "for (int j = 0; j < C; j++) {")
+        c2_loops = [
+            {
+                "id": 1,
+                "line": c2_outer,
+                "loop_var": "i",
+                "parent_id": None,
+                "classes": {"a": "readonly", "b": "readonly", "c": "independent", "j": "private"},
+                "reduction_ops": {},
+                "atomic_lines": [],
+                "blocking_reasons": [],
+                "collapse": 2,
+                "collapsed_loop_vars": ["j"],
+            },
+            {
+                "id": 2,
+                "line": c2_inner,
+                "loop_var": "j",
+                "parent_id": 1,
+                "classes": {"a": "readonly", "b": "readonly", "c": "independent"},
+                "reduction_ops": {},
+                "atomic_lines": [],
+                "blocking_reasons": [],
+            },
+        ]
+        c2_dec = decide_all(c2_loops)
+        self.assertEqual(c2_dec[0]["pragma"], "#pragma omp parallel for collapse(2)")
+        self.assertFalse(c2_dec[1]["parallelize"])
+        compile_and_compare(c2_code, generate(c2_code, c2_dec))
+
 
 if __name__ == "__main__":
     unittest.main()

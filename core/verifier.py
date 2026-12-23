@@ -22,16 +22,28 @@ def _blank_omp_pragmas(code: str) -> str:
 
 
 def parse_pragma(pragma: str) -> dict:
-    """Parse private/reduction clauses from an actual #pragma omp line."""
+    """Parse OpenMP clauses from an actual #pragma omp line."""
+    collapse_match = re.search(r"\bcollapse\(\s*(\d+)\s*\)", pragma)
     result = {
         "parallel_for": bool(re.search(r"\bparallel\s+for\b", pragma)),
         "privates": set(),
+        "firstprivates": set(),
+        "lastprivates": set(),
+        "collapse": int(collapse_match.group(1)) if collapse_match else None,
         "reductions": {},
     }
     for match in re.finditer(r"\bprivate\(([^)]*)\)", pragma):
         for name in match.group(1).split(","):
             if name.strip():
                 result["privates"].add(name.strip())
+    for match in re.finditer(r"\bfirstprivate\(([^)]*)\)", pragma):
+        for name in match.group(1).split(","):
+            if name.strip():
+                result["firstprivates"].add(name.strip())
+    for match in re.finditer(r"\blastprivate\(([^)]*)\)", pragma):
+        for name in match.group(1).split(","):
+            if name.strip():
+                result["lastprivates"].add(name.strip())
     reduction = re.compile(
         r"\breduction\(\s*(min|max|&&|\|\||[+\-*&|^])\s*:\s*([^)]*)\)"
     )
@@ -90,18 +102,41 @@ def verify_loop(loop: dict, decision: dict, generated_lines: list[str]) -> dict:
         return row("FAIL", "missing #pragma omp parallel for")
 
     index = loop.get("loop_var")
+    excluded_privates = {index, *loop.get("collapsed_loop_vars", [])}
     required_privates = sorted(
         name for name, cls in loop.get("classes", {}).items()
-        if cls == "private" and name != index
+        if cls == "private" and name not in excluded_privates
     )
     for name in required_privates:
         if name not in parsed["privates"]:
             return row("FAIL", f"{name}: needs private(...)")
 
+    required_firstprivates = sorted(
+        name for name, cls in loop.get("classes", {}).items()
+        if cls == "firstprivate"
+    )
+    for name in required_firstprivates:
+        if name not in parsed["firstprivates"]:
+            return row("FAIL", f"{name}: needs firstprivate(...)")
+
+    required_lastprivates = sorted(
+        name for name, cls in loop.get("classes", {}).items()
+        if cls == "lastprivate"
+    )
+    for name in required_lastprivates:
+        if name not in parsed["lastprivates"]:
+            return row("FAIL", f"{name}: needs lastprivate(...)")
+
+    expected_collapse = decision.get("collapse")
+    if expected_collapse is not None and parsed["collapse"] != expected_collapse:
+        return row("FAIL", f"needs collapse({expected_collapse})")
+
     reduction_ops = decision.get("reduction_ops", {})
+    reduction_targets = decision.get("reduction_targets", {})
     for name, op in sorted(reduction_ops.items()):
-        if parsed["reductions"].get(name) != op:
-            return row("FAIL", f"{name}: needs reduction({op}:{name})")
+        target = reduction_targets.get(name, name)
+        if parsed["reductions"].get(target) != op:
+            return row("FAIL", f"{name}: needs reduction({op}:{target})")
 
     for atomic_line, _ in decision.get("atomic_pragmas", []):
         if not (2 <= atomic_line <= len(generated_lines)) or not _is_atomic_pragma(

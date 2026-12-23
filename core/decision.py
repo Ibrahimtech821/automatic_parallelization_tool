@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
-SAFE_CLASSES = {"readonly", "independent", "private", "reduction", "atomic"}
+SAFE_CLASSES = {
+    "readonly",
+    "independent",
+    "private",
+    "firstprivate",
+    "lastprivate",
+    "reduction",
+    "atomic",
+}
 REDUCTION_OP_ORDER = ("+", "-", "*", "min", "max", "&", "|", "^", "&&", "||")
 VALID_REDUCTION_OPS = set(REDUCTION_OP_ORDER)
 VALID_ATOMIC_KINDS = {"atomic", "critical"}
@@ -22,8 +30,11 @@ def _skip_result(
         "pragma": None,
         "classes": dict(classes),
         "reduction_ops": dict(reduction_ops),
+        "reduction_targets": {},
         "atomic_vars": set(),
         "atomic_pragmas": [],
+        "collapse": None,
+        "collapsed_loop_vars": [],
         "reason": reason,
     }
 
@@ -92,9 +103,13 @@ def decide_loop(
     parent_id = loop.get("parent_id")
     classes: dict[str, str] = loop.get("classes", {})
     reduction_ops: dict[str, str] = loop.get("reduction_ops", {})
+    reduction_targets: dict[str, str] = loop.get("reduction_targets", {})
     atomic_lines: list = loop.get("atomic_lines", [])
     atomic_kind: str = loop.get("atomic_kind", "atomic")
     blocking_reasons: list[str] = loop.get("blocking_reasons", [])
+    collapse: int | None = loop.get("collapse")
+    collapsed_loop_vars: list[str] = list(loop.get("collapsed_loop_vars", []))
+    excluded_private = {loop_var, *collapsed_loop_vars}
 
     # 1. Skip if an enclosing outer loop was already parallelized.
     if parallelized_ids:
@@ -124,9 +139,14 @@ def decide_loop(
 
     # 3. Validate every variable classification (unknown = skip).
     private_vars: list[str] = []
+    firstprivate_vars: list[str] = []
+    lastprivate_vars: list[str] = []
     reduction_vars: list[str] = []
     atomic_vars: list[str] = []
     problems: list[str] = []
+
+    if collapse is not None and (not isinstance(collapse, int) or isinstance(collapse, bool) or collapse < 2):
+        problems.append(f"invalid collapse value '{collapse}'")
 
     for var, cls in classes.items():
         if cls == "blocking":
@@ -134,8 +154,12 @@ def decide_loop(
         elif cls not in SAFE_CLASSES:
             problems.append(f"{var}: unknown classification '{cls}'")
         elif cls == "private":
-            if var != loop_var:
+            if var not in excluded_private:
                 private_vars.append(var)
+        elif cls == "firstprivate":
+            firstprivate_vars.append(var)
+        elif cls == "lastprivate":
+            lastprivate_vars.append(var)
         elif cls == "reduction":
             reduction_vars.append(var)
         elif cls == "atomic":
@@ -174,14 +198,24 @@ def decide_loop(
     # 6. Build the OpenMP pragma string in deterministic order.
     parts = ["#pragma omp parallel for"]
 
+    if collapse is not None:
+        parts.append(f"collapse({collapse})")
+
     if private_vars:
         parts.append(f"private({', '.join(sorted(private_vars))})")
+
+    if firstprivate_vars:
+        parts.append(f"firstprivate({', '.join(sorted(firstprivate_vars))})")
+
+    if lastprivate_vars:
+        parts.append(f"lastprivate({', '.join(sorted(lastprivate_vars))})")
 
     if reduction_vars:
         by_op: dict[str, list[str]] = {}
         for var in sorted(reduction_vars):
             op = reduction_ops[var]
-            by_op.setdefault(op, []).append(var)
+            target = reduction_targets.get(var, var)
+            by_op.setdefault(op, []).append(target)
         for op in REDUCTION_OP_ORDER:
             if op in by_op:
                 parts.append(f"reduction({op}:{', '.join(by_op[op])})")
@@ -193,8 +227,11 @@ def decide_loop(
         "pragma": " ".join(parts),
         "classes": dict(classes),
         "reduction_ops": dict(reduction_ops),
+        "reduction_targets": dict(reduction_targets),
         "atomic_vars": set(atomic_vars),
         "atomic_pragmas": atomic_pragmas,
+        "collapse": collapse,
+        "collapsed_loop_vars": collapsed_loop_vars,
         "reason": "",
     }
 
