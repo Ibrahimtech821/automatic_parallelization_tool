@@ -1,0 +1,32 @@
+# CLooG script generated automatically by PLUTO 0.13.1-44-g3cd5ce8
+# language: C
+c
+
+0 3
+
+1
+N 
+
+# Number of statements
+1
+
+# S1 (prefix[i] = prefix[i - 1] + a[i];)
+3 4
+1 1 0 -1 
+1 -1 1 -1 
+1 0 1 -2 
+0 0 0
+
+# we want cloog to set the iterator names
+0
+
+# Number of scattering functions
+1
+
+# T(S1)
+1 5
+0 1 -1 0 0 
+
+# we will set the scattering dimension names
+1
+t1 

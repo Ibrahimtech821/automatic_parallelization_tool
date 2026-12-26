@@ -62,6 +62,8 @@ CASES: list[tuple[str, str, int, bool, list[str]]] = [
     ("anti_dep.c", "Anti-dependency", 1, False, []),
     ("return_skip.c", "Early return", 1, False, []),
     ("pointer_alias.c", "Pointer aliasing", 0, False, []),
+    ("scalar_dep.c", "Scalar loop-carried dep", 0, False, []),
+    ("cond_private_dep.c", "Conditional private dep", 0, False, []),
 ]
 
 

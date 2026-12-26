@@ -221,6 +221,87 @@ def _atomic_lines(events, loop, integer, dims):
     return sorted(lines)
 
 
+def _unconditional_stmts(node):
+    """Yield statements executed unconditionally within ``node`` (no If/Switch/While)."""
+    if node is None:
+        return
+    if isinstance(node, c_ast.Compound):
+        for item in node.block_items or []:
+            yield from _unconditional_stmts(item)
+        return
+    if not isinstance(node, (c_ast.If, c_ast.Switch, c_ast.While, c_ast.DoWhile)):
+        yield node
+
+
+def _definite_in_nested_for(node, first_stmt, event_nodes) -> bool:
+    """Return True if ``first_stmt`` runs unconditionally inside a nested ``for``
+    that encloses every access in ``event_nodes`` (e.g. C89 ``k`` / ``sum`` in matmul).
+
+    Never descends into ``if``, ``switch``, ``while``, or ``do-while`` branches,
+    so conditional writes like ``if (i == 0) x = 5; else b[i] = x;`` are rejected.
+    """
+    for stmt in _unconditional_stmts(node):
+        if not isinstance(stmt, c_ast.For):
+            continue
+        for_nodes = set(walk(stmt))
+        if not (event_nodes <= for_nodes):
+            continue
+        if first_stmt is stmt.init:
+            return True
+        if any(first_stmt is s for s in _unconditional_stmts(stmt.stmt)):
+            return True
+        if _definite_in_nested_for(stmt.stmt, first_stmt, event_nodes):
+            return True
+    return False
+
+
+def _is_restored_firstprivate(name, events, loop, local_names) -> bool:
+    """Prove a read-then-modify scalar restores its initial value each iteration.
+
+    In OpenMP, firstprivate(x) initializes x once per thread, NOT once per
+    iteration. Allowing arbitrary read-before-write mutations would wrongly
+    parallelize loop-carried recurrences like ``b[i] = x; x = x + 1;``.
+    """
+    if not events or len(events) < 2:
+        return False
+    first = events[0]
+    last = events[-1]
+    if first["mode"] != "read" or first["conditional"]:
+        return False
+    if (
+        last["mode"] != "write"
+        or last["conditional"]
+        or not last["standalone"]
+        or not isinstance(last["statement"], c_ast.Assignment)
+        or last["statement"].op != "="
+        or not _is_id(last["statement"].lvalue, name)
+        or not isinstance(last["statement"].rvalue, c_ast.ID)
+    ):
+        return False
+
+    saved_name = last["statement"].rvalue.name
+    if saved_name not in local_names:
+        return False
+
+    saved_events = loop["accesses"].get(saved_name, [])
+    saved_writes = [e for e in saved_events if e["mode"] != "read"]
+    if len(saved_writes) != 1 or saved_writes[0]["conditional"]:
+        return False
+
+    save_stmt = saved_writes[0]["statement"]
+    if isinstance(save_stmt, c_ast.Decl):
+        if save_stmt.name != saved_name or not _is_id(save_stmt.init, name):
+            return False
+    elif isinstance(save_stmt, c_ast.Assignment):
+        if save_stmt.op != "=" or not _is_id(save_stmt.lvalue, saved_name) or not _is_id(save_stmt.rvalue, name):
+            return False
+    else:
+        return False
+
+    save_line = save_stmt.coord.line if getattr(save_stmt, "coord", None) else 0
+    return save_line > 0 and save_line <= first["line"] and first["line"] < last["line"]
+
+
 def classify_loop(loop: dict) -> dict:
     """Classify one loop, producing all keys required by decision.py."""
     if "accesses" not in loop:
@@ -322,8 +403,12 @@ def classify_loop(loop: dict) -> dict:
                 else:
                     mark(name, "lastprivate", "written before use in each iteration and read after the loop")
                 continue
-            if name not in loop["after_names"] and all(e["conditional"] for e in events):
-                mark(name, "private", "written before use inside nested control flow and not used after the loop")
+            if name not in loop["after_names"] and _definite_in_nested_for(
+                loop["body"],
+                first["statement"],
+                {e["node"] for e in events},
+            ):
+                mark(name, "private", "written before use inside nested for loop and not used after the loop")
                 continue
         # All uses must be recognized updates of one operator, with no other
         # reads of the accumulator (e.g. a[i] = sum would not be equivalent).
@@ -350,12 +435,12 @@ def classify_loop(loop: dict) -> dict:
             name not in loop["after_names"]
             and decl is not None
             and decl.init is not None
-            and first["mode"] == "read"
+            and _is_restored_firstprivate(name, events, loop, local_names)
         ):
             mark(
                 name,
                 "firstprivate",
-                "initialized before loop, read before write, and modified privately per iteration",
+                "initialized before loop, saved and restored to its initial value in every iteration",
             )
         else:
             mark(name, "blocking", "possible scalar loop-carried dependence or non-definite initialization")

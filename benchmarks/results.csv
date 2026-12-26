@@ -1,5 +1,5 @@
 program,threads,t_seq_s,t_par_s,speedup,efficiency,output_match,tool
-matmul_v2.c,1,0.280490,0.277300,1.0115,1.0115,True,perf
-matmul_v2.c,2,0.280490,0.129633,2.1637,1.0819,True,perf
-matmul_v2.c,4,0.280490,0.070680,3.9684,0.9921,True,perf
-matmul_v2.c,8,0.280490,0.064860,4.3245,0.5406,True,perf
+prefix_sum.c,1,0.096950,0.101840,0.9520,0.9520,True,perf
+prefix_sum.c,2,0.096950,0.078599,1.2335,0.6167,True,perf
+prefix_sum.c,4,0.096950,0.071290,1.3599,0.3400,True,perf
+prefix_sum.c,8,0.096950,0.073580,1.3176,0.1647,True,perf
